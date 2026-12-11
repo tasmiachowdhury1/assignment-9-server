@@ -14,7 +14,7 @@ app.use(express.json());
 
 // Better Auth JWT configuration
 const AUTH_BASE_URL = (
-    process.env.AUTH_BASE_URL || "http://localhost:3000"
+    process.env.AUTH_BASE_URL || "http://localhost:3001"
 ).replace(/\/+$/, "");
 
 const JWKS = createRemoteJWKSet(
@@ -69,7 +69,7 @@ const verifyCustomer = (req, res, next) => {
     if (req.user.role !== "customer") {
         return res.status(403).json({
             success: false,
-            message: "Only customers can request repair services.",
+            message: "Only customers can access this resource.",
         });
     }
 
@@ -214,15 +214,61 @@ app.get("/api/services/:id", async (req, res) => {
     }
 });
 
-// Create Repair Booking API
-app.post(
-    "/api/bookings/:serviceId",
+// ==========================================
+// GET CUSTOMER BOOKINGS
+// GET /api/bookings/my
+// ==========================================
+app.get(
+    "/api/bookings/my",
     verifyToken,
     verifyCustomer,
     async (req, res) => {
         try {
             const db = getDB();
-            const { serviceId } = req.params;
+
+            const bookings = await db.collection("bookings")
+                .find({
+                    $or: [
+                        { customerId: req.user.id },
+                        { customerEmail: req.user.email },
+                    ],
+                })
+                .sort({ createdAt: -1 })
+                .toArray();
+
+            res.status(200).json({
+                success: true,
+                message: "Your bookings fetched successfully.",
+                total: bookings.length,
+                bookings,
+            });
+        } catch (error) {
+            console.error("Get Customer Bookings Error:", error);
+
+            res.status(500).json({
+                success: false,
+                message: "Could not load your bookings.",
+                bookings: [],
+            });
+        }
+    }
+);
+
+// ==========================================
+// CREATE REPAIR BOOKING
+// POST /api/bookings
+// Also supports the older /api/bookings/:serviceId route
+// ==========================================
+app.post(
+    ["/api/bookings", "/api/bookings/:serviceId"],
+    verifyToken,
+    verifyCustomer,
+    async (req, res) => {
+        try {
+            const db = getDB();
+
+            const serviceId =
+                req.params.serviceId || req.body.serviceId;
 
             const {
                 phone,
@@ -232,7 +278,10 @@ app.post(
             } = req.body;
 
             // Validate service ID
-            if (!ObjectId.isValid(serviceId)) {
+            if (
+                typeof serviceId !== "string" ||
+                !ObjectId.isValid(serviceId)
+            ) {
                 return res.status(400).json({
                     success: false,
                     message: "Invalid service ID.",
@@ -241,10 +290,14 @@ app.post(
 
             // Validate required fields
             if (
-                !phone?.trim() ||
-                !address?.trim() ||
-                !preferredDate ||
-                !problemDescription?.trim()
+                typeof phone !== "string" ||
+                typeof address !== "string" ||
+                typeof preferredDate !== "string" ||
+                typeof problemDescription !== "string" ||
+                !phone.trim() ||
+                !address.trim() ||
+                !preferredDate.trim() ||
+                !problemDescription.trim()
             ) {
                 return res.status(400).json({
                     success: false,
@@ -252,10 +305,13 @@ app.post(
                 });
             }
 
+            // Validate field lengths
             if (
                 phone.trim().length < 7 ||
                 phone.trim().length > 20 ||
+                address.trim().length < 5 ||
                 address.trim().length > 500 ||
+                problemDescription.trim().length < 10 ||
                 problemDescription.trim().length > 2000
             ) {
                 return res.status(400).json({
@@ -264,9 +320,29 @@ app.post(
                 });
             }
 
-            // Validate preferred date
-            const bookingDate = new Date(`${preferredDate}T00:00:00`);
+            // Validate preferred date (YYYY-MM-DD)
+            const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(
+                preferredDate
+            );
 
+            if (!dateMatch) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Please provide a valid preferred date.",
+                });
+            }
+
+            const [, year, month, day] = dateMatch;
+
+            const bookingDate = new Date(
+                Date.UTC(
+                    Number(year),
+                    Number(month) - 1,
+                    Number(day)
+                )
+            );
+
+            // Check whether the calendar date actually exists
             if (
                 Number.isNaN(bookingDate.getTime()) ||
                 bookingDate.toISOString().slice(0, 10) !== preferredDate
@@ -277,10 +353,15 @@ app.post(
                 });
             }
 
-            const today = new Date();
-            today.setHours(0, 0, 0, 0);
+            // Get today's date in Bangladesh time
+            const today = new Intl.DateTimeFormat("en-CA", {
+                timeZone: "Asia/Dhaka",
+                year: "numeric",
+                month: "2-digit",
+                day: "2-digit",
+            }).format(new Date());
 
-            if (bookingDate < today) {
+            if (preferredDate < today) {
                 return res.status(400).json({
                     success: false,
                     message: "Preferred date cannot be in the past.",
@@ -301,7 +382,7 @@ app.post(
                 });
             }
 
-            // Prevent duplicate active requests for this service
+            // Prevent duplicate active requests
             const existingBooking = await db.collection("bookings").findOne({
                 serviceId: new ObjectId(serviceId),
                 customerId: req.user.id,
@@ -320,11 +401,13 @@ app.post(
             // Create booking
             const booking = {
                 serviceId: new ObjectId(serviceId),
+
                 serviceTitle: service.title,
-                serviceImage: service.image,
-                technicianId: service.technicianEmail,
-                technicianName: service.technicianName,
-                technicianEmail: service.technicianEmail,
+                serviceImage: service.image || service.imageUrl || "",
+
+                technicianId: service.technicianEmail || "",
+                technicianName: service.technicianName || "",
+                technicianEmail: service.technicianEmail || "",
 
                 customerId: req.user.id,
                 customerEmail: req.user.email,
@@ -334,7 +417,7 @@ app.post(
                 preferredDate,
                 problemDescription: problemDescription.trim(),
 
-                basePrice: service.basePrice,
+                basePrice: Number(service.basePrice) || 0,
                 finalAmount: null,
 
                 status: "requested",
@@ -365,7 +448,9 @@ app.post(
     }
 );
 
-// Start Server
+// ==========================================
+// START SERVER
+// ==========================================
 const PORT = process.env.PORT || 5000;
 
 const startServer = async () => {
