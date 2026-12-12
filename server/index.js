@@ -14,11 +14,11 @@ app.use(cors());
 
 const PORT = process.env.PORT || 5000;
 const AUTH_BASE_URL = (
-    process.env.AUTH_BASE_URL || "http://localhost:3001"
+    process.env.AUTH_BASE_URL || "http://localhost:3000"
 ).replace(/\/+$/, "");
 
 const FRONTEND_URL = (
-    process.env.FRONTEND_URL || "http://localhost:3001"
+    process.env.FRONTEND_URL || "http://localhost:3000"
 ).replace(/\/+$/, "");
 
 const stripe = process.env.STRIPE_SECRET_KEY
@@ -332,6 +332,45 @@ app.get("/api/services", async (req, res) => {
 // GET /api/services/:id
 // ==========================================
 
+// ==========================================
+// TECHNICIAN: GET MY SERVICES
+// GET /api/services/mine
+// ==========================================
+
+app.get(
+    "/api/services/mine",
+    verifyToken,
+    verifyTechnician,
+    async (req, res) => {
+        try {
+            const db = getDB();
+
+            const services = await db.collection("services")
+                .find({ technicianEmail: req.user.email })
+                .sort({ createdAt: -1 })
+                .toArray();
+
+            res.status(200).json({
+                success: true,
+                total: services.length,
+                data: services,
+            });
+        } catch (error) {
+            console.error("Get My Services Error:", error);
+            res.status(500).json({
+                success: false,
+                message: "Could not load your services.",
+                data: [],
+            });
+        }
+    }
+);
+
+// ==========================================
+// PUBLIC: GET SINGLE SERVICE
+// GET /api/services/:id
+// ==========================================
+
 app.get("/api/services/:id", async (req, res) => {
     try {
         const { id } = req.params;
@@ -359,12 +398,10 @@ app.get("/api/services/:id", async (req, res) => {
 
         res.status(200).json({
             success: true,
-            message: "Service fetched successfully.",
             data: service,
         });
     } catch (error) {
         console.error("Single Service Error:", error);
-
         res.status(500).json({
             success: false,
             message: "Failed to fetch service.",
@@ -748,7 +785,88 @@ app.patch(
 );
 
 // ==========================================
-// TECHNICIAN: GET MY BOOKINGS
+// TECHNICIAN: GET MY SERVICES
+// GET /api/services/mine
+// ==========================================
+
+app.get(
+    "/api/services/mine",
+    verifyToken,
+    verifyTechnician,
+    async (req, res) => {
+        try {
+            const db = getDB();
+
+            const services = await db
+                .collection("services")
+                .find({ technicianEmail: req.user.email })
+                .sort({ createdAt: -1 })
+                .toArray();
+
+            res.status(200).json({
+                success: true,
+                message: "Your services fetched successfully.",
+                total: services.length,
+                data: services,
+            });
+        } catch (error) {
+            console.error("Get My Services Error:", error);
+
+            res.status(500).json({
+                success: false,
+                message: "Could not load your services.",
+                data: [],
+            });
+        }
+    }
+);
+
+// ==========================================
+// PUBLIC: GET SINGLE SERVICE
+// GET /api/services/:id
+// ==========================================
+
+app.get("/api/services/:id", async (req, res) => {
+    try {
+        const { id } = req.params;
+        const db = getDB();
+
+        if (!ObjectId.isValid(id)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid service ID.",
+            });
+        }
+
+        const service = await db.collection("services").findOne({
+            _id: new ObjectId(id),
+            approvalStatus: "approved",
+            isAvailable: true,
+        });
+
+        if (!service) {
+            return res.status(404).json({
+                success: false,
+                message: "Service not found.",
+            });
+        }
+
+        res.status(200).json({
+            success: true,
+            message: "Service fetched successfully.",
+            data: service,
+        });
+    } catch (error) {
+        console.error("Single Service Error:", error);
+
+        res.status(500).json({
+            success: false,
+            message: "Failed to fetch service.",
+        });
+    }
+});
+// ==========================================
+// TECHNICIAN: GET MY BOOKING REQUESTS
 // GET /api/bookings/technician
 // ==========================================
 
@@ -761,9 +879,7 @@ app.get(
             const db = getDB();
 
             const bookings = await db.collection("bookings")
-                .find({
-                    technicianEmail: req.user.email,
-                })
+                .find({ technicianEmail: req.user.email })
                 .sort({ createdAt: -1 })
                 .toArray();
 
@@ -774,17 +890,50 @@ app.get(
                 bookings,
             });
         } catch (error) {
-            console.error("Get Technician Bookings Error:", error);
+            console.error("Technician Bookings Error:", error);
 
             res.status(500).json({
                 success: false,
-                message: "Could not load technician bookings.",
+                message: "Could not load booking requests.",
                 bookings: [],
             });
         }
     }
 );
+// ==========================================
+// TECHNICIAN: GET MY BOOKING REQUESTS
+// GET /api/bookings/technician
+// ==========================================
 
+app.get(
+    "/api/bookings/technician",
+    verifyToken,
+    verifyTechnician,
+    async (req, res) => {
+        try {
+            const db = getDB();
+
+            const bookings = await db.collection("bookings")
+                .find({ technicianEmail: req.user.email })
+                .sort({ createdAt: -1 })
+                .toArray();
+
+            res.status(200).json({
+                success: true,
+                total: bookings.length,
+                bookings,
+            });
+        } catch (error) {
+            console.error("Technician Bookings Error:", error);
+
+            res.status(500).json({
+                success: false,
+                message: "Could not load booking requests.",
+                bookings: [],
+            });
+        }
+    }
+);
 // ==========================================
 // TECHNICIAN: UPDATE BOOKING STATUS
 // PATCH /api/bookings/:id/status
@@ -1156,7 +1305,6 @@ app.post(
 
             const session = await stripe.checkout.sessions.create({
                 mode: "payment",
-                payment_method_types: ["card"],
                 customer_email: req.user.email,
                 client_reference_id: booking._id.toString(),
                 metadata: {
@@ -1201,6 +1349,7 @@ app.post(
 // GET /api/payments/my
 // ==========================================
 
+
 app.get(
     "/api/payments/my",
     verifyToken,
@@ -1220,11 +1369,41 @@ app.get(
                 .sort({ paidAt: -1 })
                 .toArray();
 
+            const paymentHistory = await Promise.all(
+                payments.map(async (payment) => {
+                    const booking = payment.bookingId
+                        ? await db.collection("bookings").findOne({
+                            _id: new (require("mongodb").ObjectId)(payment.bookingId),
+                        })
+                        : null;
+
+                    let technicianName = booking?.technicianName || "";
+
+                    if (!technicianName && booking?.technicianId) {
+                        const technician = await db.collection("user").findOne({
+                            id: booking.technicianId,
+                        });
+
+                        technicianName = technician?.name || "";
+                    }
+
+                    return {
+                        ...payment,
+                        technicianName: technicianName || "Not assigned",
+                        transactionId:
+                            payment.paymentIntentId ||
+                            payment.stripePaymentIntentId ||
+                            payment.stripeSessionId ||
+                            "N/A",
+                    };
+                })
+            );
+
             res.status(200).json({
                 success: true,
                 message: "Payment history fetched successfully.",
-                total: payments.length,
-                data: payments,
+                total: paymentHistory.length,
+                data: paymentHistory,
             });
         } catch (error) {
             console.error("Get Customer Payments Error:", error);
@@ -1237,6 +1416,7 @@ app.get(
         }
     }
 );
+
 // ==========================================
 // ADMIN: GET ALL SERVICES
 // GET /api/admin/services
@@ -1330,6 +1510,188 @@ app.patch(
         }
     }
 );
+
+// ================= ADMIN USER MANAGEMENT =================
+
+// Get all users
+
+// ================= ADMIN USER MANAGEMENT =================
+
+// Get all users
+app.get("/api/admin/users", verifyToken, verifyAdmin, async (req, res) => {
+    try {
+        const db = getDB();
+
+        const users = await db.collection("user")
+            .find({})
+            .sort({ createdAt: -1 })
+            .project({ password: 0 })
+            .toArray();
+
+        res.status(200).json({
+            success: true,
+            total: users.length,
+            data: users,
+        });
+    } catch (error) {
+        console.error("Admin users error:", error);
+
+        res.status(500).json({
+            success: false,
+            message: "Could not fetch users.",
+        });
+    }
+});
+
+// Update user role
+app.patch(
+    "/api/admin/users/:id/role",
+    verifyToken,
+    verifyAdmin,
+    async (req, res) => {
+        try {
+            const db = getDB();
+            const { id } = req.params;
+            const { role } = req.body;
+
+            const allowedRoles = ["customer", "technician", "admin"];
+
+            if (!ObjectId.isValid(id)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid user ID.",
+                });
+            }
+
+            if (!allowedRoles.includes(role)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid role.",
+                });
+            }
+
+            if (id === req.user.id) {
+                return res.status(400).json({
+                    success: false,
+                    message: "You cannot change your own role.",
+                });
+            }
+
+            const result = await db.collection("user").updateOne(
+                { _id: new ObjectId(id) },
+                {
+                    $set: {
+                        role,
+                        updatedAt: new Date(),
+                    },
+                }
+            );
+
+            if (result.matchedCount === 0) {
+                return res.status(404).json({
+                    success: false,
+                    message: "User not found.",
+                });
+            }
+
+            res.status(200).json({
+                success: true,
+                message: "User role updated successfully.",
+            });
+        } catch (error) {
+            console.error("Update user role error:", error);
+
+            res.status(500).json({
+                success: false,
+                message: "Could not update user role.",
+            });
+        }
+    }
+);
+
+// ================= ADMIN BOOKINGS =================
+
+
+app.get(
+    "/api/admin/bookings",
+    verifyToken,
+    verifyAdmin,
+    async (req, res) => {
+        try {
+            const db = getDB();
+
+            const bookings = await db
+                .collection("bookings")
+                .find({})
+                .sort({ createdAt: -1 })
+                .toArray();
+            console.log("FULL BOOKING:", bookings[0]);
+
+            const users = await db
+                .collection("user")
+                .find({})
+                .project({ name: 1, email: 1 })
+                .toArray();
+
+            const userMap = new Map(
+                users.map((user) => [user.email, user.name])
+            );
+
+            const formattedBookings = bookings.map((booking) => ({
+                ...booking,
+                customerName:
+                    userMap.get(booking.customerEmail) || "Customer",
+                preferredDate: booking.preferredDate || null,
+            }));
+
+            res.status(200).json({
+                success: true,
+                total: formattedBookings.length,
+                data: formattedBookings,
+            });
+        } catch (error) {
+            console.error("Admin bookings error:", error);
+            res.status(500).json({
+                success: false,
+                message: "Failed to fetch bookings",
+            });
+        }
+    }
+);
+
+
+
+// ================= ADMIN PAYMENTS =================
+
+app.get(
+    "/api/admin/payments",
+    verifyToken,
+    verifyAdmin,
+    async (req, res) => {
+        try {
+            const db = getDB();
+
+            const payments = await db
+                .collection("payments")
+                .find({})
+                .sort({ createdAt: -1 })
+                .toArray();
+
+            res.status(200).json({
+                success: true,
+                total: payments.length,
+                data: payments,
+            });
+        } catch (error) {
+            console.error("Admin payments error:", error);
+            res.status(500).json({
+                success: false,
+                message: "Failed to fetch payments",
+            });
+        }
+    }
+);
+
 // ==========================================
 // START SERVER
 // ==========================================
