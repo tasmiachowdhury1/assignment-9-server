@@ -10,8 +10,6 @@ const { connectDB, getDB } = require("./db");
 
 const app = express();
 
-app.use(cors());
-
 const PORT = process.env.PORT || 5000;
 const AUTH_BASE_URL = (
     process.env.AUTH_BASE_URL || "http://localhost:3000"
@@ -20,6 +18,33 @@ const AUTH_BASE_URL = (
 const FRONTEND_URL = (
     process.env.FRONTEND_URL || "http://localhost:3000"
 ).replace(/\/+$/, "");
+
+// Every origin that may call this API. Add the production domain to
+// CLIENT_URL (or FRONTEND_URL) when deploying.
+const allowedOrigins = Array.from(
+    new Set(
+        [
+            FRONTEND_URL,
+            process.env.CLIENT_URL,
+            "http://localhost:3000",
+            "http://localhost:5173",
+        ].filter(Boolean)
+    )
+);
+
+app.use(
+    cors({
+        origin(origin, callback) {
+            // Same-origin / server-to-server requests have no Origin header.
+            if (!origin || allowedOrigins.includes(origin)) {
+                return callback(null, true);
+            }
+
+            return callback(new Error(`Origin ${origin} is not allowed by CORS`));
+        },
+        credentials: true,
+    })
+);
 
 const stripe = process.env.STRIPE_SECRET_KEY
     ? new Stripe(process.env.STRIPE_SECRET_KEY)
@@ -396,9 +421,31 @@ app.get("/api/services/:id", async (req, res) => {
             });
         }
 
+        // Attach a technician summary (photo, area, bio) for the details page.
+        let technician = null;
+
+        if (service.technicianEmail) {
+            const technicianUser = await db.collection("user").findOne({
+                email: service.technicianEmail,
+            });
+
+            if (technicianUser) {
+                technician = {
+                    name: technicianUser.name || service.technicianName || "",
+                    image: technicianUser.image || null,
+                    area: technicianUser.area || "",
+                    bio: technicianUser.bio || "",
+                    role: technicianUser.role || "technician",
+                };
+            }
+        }
+
         res.status(200).json({
             success: true,
-            data: service,
+            data: {
+                ...service,
+                technician,
+            },
         });
     } catch (error) {
         console.error("Single Service Error:", error);
@@ -484,6 +531,207 @@ app.post(
             res.status(500).json({
                 success: false,
                 message: "Could not add service.",
+            });
+        }
+    }
+);
+
+
+// ==========================================
+// TECHNICIAN: EDIT A SERVICE
+// PATCH /api/services/:id
+// Editing sends the service back to "pending" for admin approval.
+// ==========================================
+app.patch(
+    "/api/services/:id",
+    verifyToken,
+    verifyTechnician,
+    async (req, res) => {
+        try {
+            const db = getDB();
+            const { id } = req.params;
+
+            if (!ObjectId.isValid(id)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid service ID.",
+                });
+            }
+
+            const service = await db.collection("services").findOne({
+                _id: new ObjectId(id),
+                technicianEmail: req.user.email,
+            });
+
+            if (!service) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Service not found or you do not own it.",
+                });
+            }
+
+            const {
+                title,
+                category,
+                description,
+                image,
+                basePrice,
+                estimatedDuration,
+                serviceMode,
+                serviceArea,
+                isAvailable,
+            } = req.body;
+
+            const updateData = { updatedAt: new Date() };
+            let isContentEdit = false;
+
+            if (title !== undefined) {
+                if (typeof title !== "string" || !title.trim()) {
+                    return res.status(400).json({
+                        success: false,
+                        message: "Title is required.",
+                    });
+                }
+                updateData.title = title.trim();
+                isContentEdit = true;
+            }
+
+            if (category !== undefined) {
+                updateData.category = category;
+                isContentEdit = true;
+            }
+
+            if (description !== undefined) {
+                if (typeof description !== "string" || !description.trim()) {
+                    return res.status(400).json({
+                        success: false,
+                        message: "Description is required.",
+                    });
+                }
+                updateData.description = description.trim();
+                isContentEdit = true;
+            }
+
+            if (image !== undefined) {
+                updateData.image = image;
+                isContentEdit = true;
+            }
+
+            if (basePrice !== undefined) {
+                const price = Number(basePrice);
+
+                if (!Number.isFinite(price) || price <= 0) {
+                    return res.status(400).json({
+                        success: false,
+                        message: "Base price must be a positive number.",
+                    });
+                }
+
+                updateData.basePrice = price;
+                isContentEdit = true;
+            }
+
+            if (estimatedDuration !== undefined) {
+                updateData.estimatedDuration = estimatedDuration;
+                isContentEdit = true;
+            }
+
+            if (serviceMode !== undefined) {
+                updateData.serviceMode = serviceMode;
+                isContentEdit = true;
+            }
+
+            if (serviceArea !== undefined) {
+                updateData.serviceArea = serviceArea;
+                isContentEdit = true;
+            }
+
+            if (isAvailable !== undefined) {
+                updateData.isAvailable = Boolean(isAvailable);
+            }
+
+            // Availability toggles keep their status; content edits go back
+            // to pending so the admin re-approves the changed listing.
+            if (isContentEdit) {
+                updateData.approvalStatus = "pending";
+            }
+
+            if (Object.keys(updateData).length === 1) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Nothing to update.",
+                });
+            }
+
+            await db.collection("services").updateOne(
+                { _id: new ObjectId(id) },
+                { $set: updateData }
+            );
+
+            const updated = await db
+                .collection("services")
+                .findOne({ _id: new ObjectId(id) });
+
+            res.status(200).json({
+                success: true,
+                message: isContentEdit
+                    ? "Service updated. It is now waiting for admin approval."
+                    : "Service availability updated.",
+                service: updated,
+            });
+        } catch (error) {
+            console.error("Update Service Error:", error);
+
+            res.status(500).json({
+                success: false,
+                message: "Could not update service.",
+            });
+        }
+    }
+);
+
+// ==========================================
+// TECHNICIAN: DELETE A SERVICE
+// DELETE /api/services/:id
+// ==========================================
+app.delete(
+    "/api/services/:id",
+    verifyToken,
+    verifyTechnician,
+    async (req, res) => {
+        try {
+            const db = getDB();
+            const { id } = req.params;
+
+            if (!ObjectId.isValid(id)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid service ID.",
+                });
+            }
+
+            const result = await db.collection("services").deleteOne({
+                _id: new ObjectId(id),
+                technicianEmail: req.user.email,
+            });
+
+            if (result.deletedCount === 0) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Service not found or you do not own it.",
+                });
+            }
+
+            res.status(200).json({
+                success: true,
+                message: "Service deleted successfully.",
+            });
+        } catch (error) {
+            console.error("Delete Service Error:", error);
+
+            res.status(500).json({
+                success: false,
+                message: "Could not delete service.",
             });
         }
     }
@@ -799,7 +1047,7 @@ app.post(
                 phone.trim().length > 20 ||
                 address.trim().length < 5 ||
                 address.trim().length > 500 ||
-                problemDescription.trim().length < 10 ||
+                problemDescription.trim().length < 20 ||
                 problemDescription.trim().length > 2000
             ) {
                 return res.status(400).json({
@@ -1017,9 +1265,9 @@ app.post(
                     },
                 ],
                 success_url:
-                    `${FRONTEND_URL}/dashboard/customer/payments?payment=success&session_id={CHECKOUT_SESSION_ID}`,
+                    `${FRONTEND_URL}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
                 cancel_url:
-                    `${FRONTEND_URL}/dashboard/customer/bookings?payment=cancelled`,
+                    `${FRONTEND_URL}/payment/cancel`,
             });
 
             res.status(200).json({
@@ -1105,6 +1353,146 @@ app.get(
                 success: false,
                 message: "Could not load your payments.",
                 data: [],
+            });
+        }
+    }
+);
+
+// ==========================================
+// CUSTOMER: VERIFY A CHECKOUT SESSION
+// GET /api/payments/verify?session_id=...
+// ==========================================
+app.get(
+    "/api/payments/verify",
+    verifyToken,
+    verifyCustomer,
+    async (req, res) => {
+        try {
+            if (!stripe) {
+                return res.status(503).json({
+                    success: false,
+                    message: "Stripe is not configured.",
+                });
+            }
+
+            const sessionId = req.query.session_id;
+
+            if (!sessionId || typeof sessionId !== "string") {
+                return res.status(400).json({
+                    success: false,
+                    message: "Missing session_id.",
+                });
+            }
+
+            const db = getDB();
+            const session = await stripe.checkout.sessions.retrieve(sessionId);
+
+            if (session.payment_status !== "paid") {
+                return res.status(402).json({
+                    success: false,
+                    message: "This payment has not completed yet.",
+                });
+            }
+
+            const bookingId =
+                session.metadata?.bookingId || session.client_reference_id;
+
+            if (!bookingId || !ObjectId.isValid(bookingId)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid booking reference.",
+                });
+            }
+
+            const bookingObjectId = new ObjectId(bookingId);
+            const booking = await db
+                .collection("bookings")
+                .findOne({ _id: bookingObjectId });
+
+            if (!booking) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Booking not found.",
+                });
+            }
+
+            // A customer may only verify their own booking.
+            if (
+                booking.customerEmail?.toLowerCase() !==
+                req.user.email?.toLowerCase()
+            ) {
+                return res.status(403).json({
+                    success: false,
+                    message: "You cannot verify this payment.",
+                });
+            }
+
+            // The webhook may have already recorded it - never save twice.
+            let payment = await db.collection("payments").findOne({
+                stripeSessionId: session.id,
+            });
+
+            if (!payment) {
+                const paymentDocument = {
+                    bookingId: bookingObjectId,
+                    serviceTitle: booking.serviceTitle,
+                    customerId: booking.customerId,
+                    customerEmail: booking.customerEmail,
+                    customerName: booking.customerName,
+                    technicianName: booking.technicianName,
+                    technicianEmail: booking.technicianEmail,
+                    amount: (session.amount_total || 0) / 100,
+                    currency: session.currency || "usd",
+                    stripeSessionId: session.id,
+                    stripePaymentIntentId:
+                        typeof session.payment_intent === "string"
+                            ? session.payment_intent
+                            : session.payment_intent?.id || null,
+                    transactionId:
+                        typeof session.payment_intent === "string"
+                            ? session.payment_intent
+                            : session.payment_intent?.id || session.id,
+                    paymentStatus: "paid",
+                    paidAt: new Date(),
+                    createdAt: new Date(),
+                };
+
+                await db.collection("payments").insertOne(paymentDocument);
+                payment = paymentDocument;
+            }
+
+            await db.collection("bookings").updateOne(
+                { _id: bookingObjectId, paymentStatus: "unpaid" },
+                {
+                    $set: {
+                        paymentStatus: "paid",
+                        paidAt: new Date(),
+                        stripeSessionId: session.id,
+                        updatedAt: new Date(),
+                    },
+                }
+            );
+
+            return res.status(200).json({
+                success: true,
+                message: "Payment verified.",
+                data: {
+                    amount: payment.amount,
+                    currency: payment.currency || "usd",
+                    serviceTitle: payment.serviceTitle,
+                    transactionId:
+                        payment.transactionId ||
+                        payment.stripePaymentIntentId ||
+                        session.id,
+                    paidAt: payment.paidAt,
+                },
+            });
+        } catch (error) {
+            console.error("Payment verify error:", error);
+
+            return res.status(500).json({
+                success: false,
+                message: "Could not verify the payment.",
             });
         }
     }
