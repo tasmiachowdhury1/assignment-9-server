@@ -1,0 +1,11 @@
+{
+  "remoteName": "origin",
+  "projects": [
+    {
+      "id": "prj_IXluk11seRbT2mLqeXeRUSsWgCii",
+      "name": "assignment-9-server",
+      "directory": "server",
+      "orgId": "team_XA2upNlcSCMLhOSMSprQTgrn"
+    }
+  ]
+}
