@@ -5,7 +5,7 @@ const express = require("express");
 const cors = require("cors");
 const { ObjectId } = require("mongodb");
 const Stripe = require("stripe");
-const { createRemoteJWKSet, jwtVerify } = require("jose");
+const josePromise = import("jose");
 const { connectDB, getDB } = require("./db");
 
 const app = express();
@@ -47,8 +47,10 @@ const stripe = process.env.STRIPE_SECRET_KEY
     ? new Stripe(process.env.STRIPE_SECRET_KEY)
     : null;
 
-const JWKS = createRemoteJWKSet(
-    new URL(`${AUTH_BASE_URL}/api/auth/jwks`)
+const JWKS = josePromise.then(({ createRemoteJWKSet }) =>
+    createRemoteJWKSet(
+        new URL(`${AUTH_BASE_URL}/api/auth/jwks`)
+    )
 );
 
 
@@ -171,7 +173,10 @@ const verifyToken = async (req, res, next) => {
 
         const token = authHeader.split(" ")[1];
 
-        const { payload } = await jwtVerify(token, JWKS, {
+        const { jwtVerify } = await josePromise;
+        const jwks = await JWKS;
+
+        const { payload } = await jwtVerify(token, jwks, {
             issuer: AUTH_BASE_URL,
             audience: AUTH_BASE_URL,
         });
